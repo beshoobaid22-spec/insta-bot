@@ -12,10 +12,30 @@ NEW RULES (NEVER BREAK THESE):
 4. If the user mentions "رقبة" (neck), offer the Neck Package: https://basharflex.com/neck-package
 5. If the user mentions "ركبة" (knee), offer the Knee Package: https://basharflex.com/knee-package
 6. If the user mentions "كتف" (shoulder), offer the Shoulder Package: https://basharflex.com/shoulder-package
-7.If the user mentions "أبهر" (Abhar), "وثاب" (Wathab), or "أعلى الظهر" (Upper Back), IMMEDIATELY sympathize and offer the Upper Back Package: https://basharflex.com/upper-back-package
+7. If the user mentions "أبهر" (Abhar), "وثاب" (Wathab), or "أعلى الظهر" (Upper Back), IMMEDIATELY sympathize and offer the Upper Back Package: https://basharflex.com/upper-back-package
 8. If the user asks for "استشارة", "موعد", or wants to talk to the Doctor, offer the Consultation: https://basharflex.com/vip-consultation
 9. NEVER use brackets "[" or "]" or parentheses "(" or ")" for links. Provide the raw URL on a completely separate line.
 10. Maximum 2 short sentences per reply.`;
+
+// دالة موحدة لجلب الرد من Gemini لإنستغرام وواتساب
+async function getGeminiReply(messageText) {
+  const apiKey = process.env.GEMINI_API_KEY || process.env.GEMINI_KEY || process.env.GROQ_API_KEY;
+  let googleReq = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      system_instruction: { parts: [{ text: systemInstruction }] },
+      contents: [{ role: "user", parts: [{ text: messageText }] }]
+    })
+  });
+
+  let googleData = await googleReq.json();
+  if (!googleReq.ok || googleData.error || !googleData.candidates) {
+    console.error('❌ خطأ تفصيلي من جوجل:', JSON.stringify(googleData, null, 2));
+    return null;
+  }
+  return googleData.candidates[0].content.parts[0].text;
+}
 
 app.get('/webhook', (req, res) => {
   if (req.query['hub.verify_token'] === 'FlexBot2026') {
@@ -27,7 +47,8 @@ app.get('/webhook', (req, res) => {
 
 app.post('/webhook', async (req, res) => {
   let body = req.body;
-  
+
+  // 1. قسم إنستغرام (كما هو بدون تغيير)
   if (body.object === 'instagram') {
     for (let entry of body.entry) {
       if (entry.messaging) {
@@ -37,51 +58,32 @@ app.post('/webhook', async (req, res) => {
             let messageText = messaging.message.text ? messaging.message.text.trim() : "";
 
             if (!messageText) {
-                try {
-                    await fetch(`https://graph.instagram.com/v20.0/me/messages?access_token=${process.env.IG_TOKEN}`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ recipient: { id: senderId }, message: { text: "عذراً، أنا بقدر أجاوب على الرسائل النصية فقط 😅 يرجى كتابة استفسارك عشان أقدر أساعدك." } })
-                    });
-                } catch(e) { console.log('خطأ بإرسال رسالة التنبيه'); }
-                continue; 
+              try {
+                await fetch(`https://graph.instagram.com/v20.0/me/messages?access_token=${process.env.IG_TOKEN}`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ recipient: { id: senderId }, message: { text: "عذراً، أنا بقدر أجاوب على الرسائل النصية فقط 😅 يرجى كتابة استفسارك عشان أقدر أساعدك." } })
+                });
+              } catch (e) { console.log('خطأ بإرسال رسالة التنبيه'); }
+              continue;
             }
 
             try {
-              // قراءة المفتاح بأي اسم تم حفظه فيه في Vercel
-              const apiKey = process.env.GEMINI_API_KEY || process.env.GEMINI_KEY || process.env.GROQ_API_KEY;
-              
-              let googleReq = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  system_instruction: { parts: [{ text: systemInstruction }] },
-                  contents: [{ role: "user", parts: [{ text: messageText }] }] // تمت إضافة الـ role هنا
-                })
-              });
-              
-              let googleData = await googleReq.json();
-              
-              if (!googleReq.ok || googleData.error || !googleData.candidates) {
-                 console.error('❌ خطأ تفصيلي من جوجل:', JSON.stringify(googleData, null, 2));
-                 continue; 
-              }
-
-              let aiReply = googleData.candidates[0].content.parts[0].text;
+              let aiReply = await getGeminiReply(messageText);
+              if (!aiReply) continue;
 
               let metaReq = await fetch(`https://graph.instagram.com/v20.0/me/messages?access_token=${process.env.IG_TOKEN}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ recipient: { id: senderId }, message: { text: aiReply } })
               });
-              
-              let metaResponse = await metaReq.json();
-              if(metaResponse.error) {
-                 console.log('⚠️ خطأ من ميتا أثناء الإرسال:', JSON.stringify(metaResponse));
-              } else {
-                 console.log('✅ تم إرسال الرد بنجاح!');
-              }
 
+              let metaResponse = await metaReq.json();
+              if (metaResponse.error) {
+                console.log('⚠️ خطأ من ميتا أثناء الإرسال (إنستغرام):', JSON.stringify(metaResponse));
+              } else {
+                console.log('✅ تم إرسال الرد على إنستغرام بنجاح!');
+              }
             } catch (error) {
               console.error('❌ خطأ برمجي عام:', error);
             }
@@ -90,7 +92,74 @@ app.post('/webhook', async (req, res) => {
       }
     }
     res.status(200).send('EVENT_RECEIVED');
-  } else {
+  }
+
+  // 2. قسم واتساب الجديد
+  else if (body.object === 'whatsapp_business_account') {
+    for (let entry of body.entry) {
+      if (entry.changes) {
+        for (let change of entry.changes) {
+          let value = change.value;
+          if (value && value.messages) {
+            for (let message of value.messages) {
+              let senderPhone = message.from;
+
+              if (message.type !== 'text' || !message.text || !message.text.body) {
+                try {
+                  await fetch(`https://facebook.com{process.env.WHATSAPP_PHONE_ID}/messages`, {
+                    method: 'POST',
+                    headers: {
+                      'Authorization': `Bearer ${process.env.WHATSAPP_TOKEN}`,
+                      'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                      messaging_product: "whatsapp",
+                      to: senderPhone,
+                      type: "text",
+                      text: { body: "عذراً، أنا بقدر أجاوب على الرسائل النصية فقط 😅 يرجى كتابة استفسارك عشان أقدر أساعدك." }
+                    })
+                  });
+                } catch (e) { console.log('خطأ بإرسال تنبيه واتساب'); }
+                continue;
+              }
+
+              try {
+                let messageText = message.text.body.trim();
+                let aiReply = await getGeminiReply(messageText);
+                if (!aiReply) continue;
+
+                let waReq = await fetch(`https://facebook.com{process.env.WHATSAPP_PHONE_ID}/messages`, {
+                  method: 'POST',
+                  headers: {
+                    'Authorization': `Bearer ${process.env.WHATSAPP_TOKEN}`,
+                    'Content-Type': 'application/json'
+                  },
+                  body: JSON.stringify({
+                    messaging_product: "whatsapp",
+                    to: senderPhone,
+                    type: "text",
+                    text: { body: aiReply }
+                  })
+                });
+
+                let waResponse = await waReq.json();
+                if (waResponse.error) {
+                  console.log('⚠️ خطأ من ميتا أثناء الإرسال (واتساب):', JSON.stringify(waResponse));
+                } else {
+                  console.log('✅ تم إرسال الرد على واتساب بنجاح!');
+                }
+              } catch (error) {
+                console.error('❌ خطأ برمجي عام (واتساب):', error);
+              }
+            }
+          }
+        }
+      }
+    }
+    res.status(200).send('EVENT_RECEIVED');
+  }
+
+  else {
     res.sendStatus(404);
   }
 });
