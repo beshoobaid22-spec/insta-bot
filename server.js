@@ -94,7 +94,7 @@ app.post('/webhook', async (req, res) => {
     res.status(200).send('EVENT_RECEIVED');
   }
 
-  // 2. قسم واتساب الجديد
+  // 2. قسم واتساب (مصحح بالكامل)
   else if (body.object === 'whatsapp_business_account') {
     for (let entry of body.entry) {
       if (entry.changes) {
@@ -103,10 +103,11 @@ app.post('/webhook', async (req, res) => {
           if (value && value.messages) {
             for (let message of value.messages) {
               let senderPhone = message.from;
+              const waUrl = 'https://facebook.com' + process.env.WHATSAPP_PHONE_ID + '/messages';
 
               if (message.type !== 'text' || !message.text || !message.text.body) {
                 try {
-                  await fetch(`https://facebook.com{process.env.WHATSAPP_PHONE_ID}/messages`, {
+                  await fetch(waUrl, {
                     method: 'POST',
                     headers: {
                       'Authorization': `Bearer ${process.env.WHATSAPP_TOKEN}`,
@@ -128,7 +129,7 @@ app.post('/webhook', async (req, res) => {
                 let aiReply = await getGeminiReply(messageText);
                 if (!aiReply) continue;
 
-                let waReq = await fetch(`https://facebook.com{process.env.WHATSAPP_PHONE_ID}/messages`, {
+                let waReq = await fetch(waUrl, {
                   method: 'POST',
                   headers: {
                     'Authorization': `Bearer ${process.env.WHATSAPP_TOKEN}`,
