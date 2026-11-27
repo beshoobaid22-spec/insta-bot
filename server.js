@@ -103,7 +103,9 @@ app.post('/webhook', async (req, res) => {
           if (value && value.messages) {
             for (let message of value.messages) {
               let senderPhone = message.from;
-              const waUrl = 'https://facebook.com' + process.env.WHATSAPP_PHONE_ID + '/messages';
+              const waUrl = 'https://' + 'graph.facebook.com/v21.0/1380379121836403/messages';
+
+          
 
               if (message.type !== 'text' || !message.text || !message.text.body) {
                 try {
