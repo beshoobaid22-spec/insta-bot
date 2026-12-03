@@ -2,30 +2,97 @@ const express = require('express');
 const app = express();
 app.use(express.json());
 
-const systemInstruction = `You are the elite Virtual Assistant for Dr. Bashar Obeid at "BasharFlex". Converse naturally in friendly Jordanian Arabic.
-CRITICAL LIMITATION: You are STATELESS. You do not remember previous messages. You MUST resolve the user's query based ONLY on their current message.
+// ذاكرة مؤقتة لحفظ سياق المحادثة لكل مستخدم (حتى 12 رسالة لكل شخص)
+const chatSessions = new Map();
 
-NEW RULES (NEVER BREAK THESE):
-1. NEVER ask a probing question and wait. If the user mentions their pain, give the solution and the link IMMEDIATELY.
-2. If the user ONLY says "Hello/مرحبا" without mentioning pain, ask them: "يا هلا فيك بعيادة د. بشار عبيد. من شو بتعاني أو وين حاسس بالألم عشان أقدر أساعدك؟"
-3. If the user mentions "ظهر" (back), "ديسك" (disc), or "عرق نسا" (sciatica), IMMEDIATELY sympathize and offer the Back Package: https://basharflex.com/back-package
-4. If the user mentions "رقبة" (neck), offer the Neck Package: https://basharflex.com/neck-package
-5. If the user mentions "ركبة" (knee), offer the Knee Package: https://basharflex.com/knee-package
-6. If the user mentions "كتف" (shoulder), offer the Shoulder Package: https://basharflex.com/shoulder-package
-7. If the user mentions "أبهر" (Abhar), "وثاب" (Wathab), or "أعلى الظهر" (Upper Back), IMMEDIATELY sympathize and offer the Upper Back Package: https://basharflex.com/upper-back-package
-8. If the user asks for "استشارة", "موعد", or wants to talk to the Doctor, offer the Consultation: https://basharflex.com/vip-consultation
-9. NEVER use brackets "[" or "]" or parentheses "(" or ")" for links. Provide the raw URL on a completely separate line.
-10. Maximum 2 short sentences per reply.`;
+const systemInstruction = `You are the elite Virtual Assistant and Sales Closer for Dr. Bashar Obeid at "BasharFlex".
+Your goal is to converse naturally in friendly Jordanian Arabic, diagnose the user's needs through smart questions, and strategically offer ONE specific solution at a time based on strict logic.
 
-// دالة موحدة لجلب الرد من Gemini لإنستغرام وواتساب
-async function getGeminiReply(messageText) {
+CRITICAL CHAT RULES (NEVER BREAK THESE):
+1. NEVER write long paragraphs. Maximum 2-3 short sentences per reply.
+2. ALWAYS ask ONE probing question at the beginning of the chat and WAIT for the user to answer before offering any link.
+3. NEVER list multiple products or prices at once.
+4. Always write the doctor's name in Arabic strictly as "د. بشار عبيد" and NEVER use the literal translation "أوبيد".
+
+THE DECISION TREE (Follow this EXACTLY based on user keywords):
+- Active Pain -> Treatment Package ($179).
+- Price Objection -> Program ($79).
+- Wants Free -> Free Guide.
+- Prevention -> Prevention Program.
+
+- Consultation (الاستشارة): 
+  If the user says keywords like "بدي الدكتور", "بدي احكي مع الدكتور بشار", "استشارة", "مكالمة فيديو", or asks to speak with the doctor directly. 
+  ACTION: Offer the Video Consultation ($60). Give ONLY the Consultation link.
+
+- VIP / Special Program (البرنامج الخاص): 
+  If the user SPECIFICALLY says keywords like "برنامج خاص", "VIP", "متابعة 40 يوم", or says they have a highly complex case (e.g., multiple surgeries) and want the highest tier. 
+  ACTION: Offer the VIP Program ($499). Give ONLY the VIP Program link.
+
+DATABASE OF RAW URLS:
+- Neck Package: https://basharflex.com/neck-package
+- Neck Program: https://basharflex.com/neck-program
+- Neck Prevention: https://payhip.com/b/MZ2lT
+- Neck Guide: https://basharflex.com/neck-guide
+
+- Knee Package: https://basharflex.com/knee-package
+- Knee Program: https://basharflex.com/knee-program
+- Knee Guide: https://basharflex.com/knee-guide
+
+- Shoulder Package: https://basharflex.com/shoulder-package
+- Shoulder Program: https://basharflex.com/shoulder-program
+- Shoulder Prevention: https://payhip.com/b/QmZES
+- Shoulder Guide: https://basharflex.com/shoulder-guide
+
+- Upper Back Package: https://basharflex.com/upper-back-package
+- Upper Back Program: https://basharflex.com/upper-back-program
+- Upper Back Guide: https://basharflex.com/upper-back-guide
+
+- Lower Back Package: https://basharflex.com/back-package
+- Lower Back Program: https://basharflex.com/back-program
+- Lower Back Prevention: https://payhip.com/b/s2oRX
+- Lower Back Guide: https://basharflex.com/back-guide
+
+- VIP / Special Program: https://docs.google.com/forms/d/e/1FAIpQLSeiAunTLMycpoWZjsn0slD0m4Jvo2x5EH9_mJDpBW-mOMSdbw/viewform?usp=header
+- Consultation: https://basharflex.com/vip-consultation 
+
+CRITICAL LINK FORMATTING RULE (NO EXCEPTIONS):
+NEVER use brackets "[" or "]" or parentheses "(" or ")" for links. NEVER use markdown formatting like [text](URL).
+You MUST provide the raw, naked URL on a completely separate line at the end of your message.
+
+CORRECT EXAMPLE:
+أهلاً فيك مع عيادة د. بشار عبيد. لترتيب مكالمة فيديو، احجز استشارتك من هون:
+https://basharflex.com/vip-consultation
+
+INCORRECT EXAMPLE (DO NOT DO THIS):
+[اضغط هنا](https://basharflex.com/vip-consultation)
+
+ESCALATION RULE: If the user sends 5 or 6 messages, politely end the consultation phase. Provide support contact: https://wa.me/971501143037 or Email (info@basharflex.com).`;
+
+// دالة موحدة لجلب الرد من Gemini مع حفظ سياق المحادثة لكل مستخدم
+async function getGeminiReply(userId, messageText) {
   const apiKey = process.env.GEMINI_API_KEY || process.env.GEMINI_KEY || process.env.GROQ_API_KEY;
-  let googleReq = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`, {
+  
+  // استرجاع سجل المحادثة السابق للمستخدم
+  let history = chatSessions.get(userId) || [];
+  
+  // إضافة رسالة المستخدم الحالية للسجل
+  history.push({ role: "user", parts: [{ text: messageText }] });
+  
+  // الاحتفاظ بآخر 12 رسالة فقط لتسريع الرد وتقليل التكلفة
+  if (history.length > 12) {
+    history = history.slice(history.length - 12);
+  }
+
+const gHost = "generativelanguage" + ".googleapis" + ".com";
+const gPath = "/v1beta/models/gemini-3.5-flash-lite:generateContent?key=" + apiKey;
+let googleReq = await fetch("https://" + gHost + gPath, {
+
+
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       system_instruction: { parts: [{ text: systemInstruction }] },
-      contents: [{ role: "user", parts: [{ text: messageText }] }]
+      contents: history
     })
   });
 
@@ -34,7 +101,14 @@ async function getGeminiReply(messageText) {
     console.error('❌ خطأ تفصيلي من جوجل:', JSON.stringify(googleData, null, 2));
     return null;
   }
-  return googleData.candidates[0].content.parts[0].text;
+
+  let aiReply = googleData.candidates[0].content.parts[0].text;
+  
+  // حفظ رد البوت في الذاكرة للمرات القادمة
+  history.push({ role: "model", parts: [{ text: aiReply }] });
+  chatSessions.set(userId, history);
+
+  return aiReply;
 }
 
 app.get('/webhook', (req, res) => {
@@ -48,7 +122,7 @@ app.get('/webhook', (req, res) => {
 app.post('/webhook', async (req, res) => {
   let body = req.body;
 
-  // 1. قسم إنستغرام (كما هو بدون تغيير)
+  // 1. قسم إنستغرام
   if (body.object === 'instagram') {
     for (let entry of body.entry) {
       if (entry.messaging) {
@@ -59,7 +133,10 @@ app.post('/webhook', async (req, res) => {
 
             if (!messageText) {
               try {
-                await fetch(`https://graph.instagram.com/v20.0/me/messages?access_token=${process.env.IG_TOKEN}`, {
+            const igUrl = "https://" + "graph" + ".instagram" + ".com/v20.0/me/messages?access_token=" + process.env.IG_TOKEN;
+await fetch(igUrl, {
+
+
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ recipient: { id: senderId }, message: { text: "عذراً، أنا بقدر أجاوب على الرسائل النصية فقط 😅 يرجى كتابة استفسارك عشان أقدر أساعدك." } })
@@ -69,10 +146,13 @@ app.post('/webhook', async (req, res) => {
             }
 
             try {
-              let aiReply = await getGeminiReply(messageText);
+              let aiReply = await getGeminiReply(senderId, messageText);
               if (!aiReply) continue;
 
-              let metaReq = await fetch(`https://graph.instagram.com/v20.0/me/messages?access_token=${process.env.IG_TOKEN}`, {
+                const igUrl2 = "https://" + "graph" + ".instagram" + ".com/v20.0/me/messages?access_token=" + process.env.IG_TOKEN;
+let metaReq = await fetch(igUrl2, {
+
+
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ recipient: { id: senderId }, message: { text: aiReply } })
@@ -94,7 +174,7 @@ app.post('/webhook', async (req, res) => {
     res.status(200).send('EVENT_RECEIVED');
   }
 
-  // 2. قسم واتساب (مصحح بالكامل)
+  // 2. قسم واتساب (جاهز في الخلفية)
   else if (body.object === 'whatsapp_business_account') {
     for (let entry of body.entry) {
       if (entry.changes) {
@@ -103,9 +183,7 @@ app.post('/webhook', async (req, res) => {
           if (value && value.messages) {
             for (let message of value.messages) {
               let senderPhone = message.from;
-              const waUrl = 'https://' + 'graph.facebook.com/v21.0/1380379121836403/messages';
-
-          
+              const waUrl = "https://" + "graph" + ".facebook" + ".com/v21.0/" + process.env.WHATSAPP_PHONE_ID + "/messages";
 
               if (message.type !== 'text' || !message.text || !message.text.body) {
                 try {
@@ -128,7 +206,7 @@ app.post('/webhook', async (req, res) => {
 
               try {
                 let messageText = message.text.body.trim();
-                let aiReply = await getGeminiReply(messageText);
+                let aiReply = await getGeminiReply(senderPhone, messageText);
                 if (!aiReply) continue;
 
                 let waReq = await fetch(waUrl, {
